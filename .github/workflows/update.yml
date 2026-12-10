@@ -1,0 +1,46 @@
+name: Update
+
+# Moves each package to the recorder's latest release.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update vod
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view -R vodlabs-io/recorder --json tagName --jq .tagName)
+          version=${tag#v}
+          if [ "$version" = "$(jq -r .version bucket/vod.json)" ]; then
+            echo "vod is at $version"
+            exit 0
+          fi
+          base="https://github.com/vodlabs-io/recorder/releases/download/$tag"
+          sums=$(curl -fsSL "$base/checksums.txt")
+          amd64=$(awk '$2 == "cli_windows_amd64.zip" { print $1 }' <<<"$sums")
+          arm64=$(awk '$2 == "cli_windows_arm64.zip" { print $1 }' <<<"$sums")
+          if [ -z "$amd64" ] || [ -z "$arm64" ]; then
+            echo "::error::$tag lists no Windows CLI zips in checksums.txt"
+            exit 1
+          fi
+          jq --indent 4 --arg v "$version" --arg b "$base" --arg a "$amd64" --arg r "$arm64" '
+            .version = $v
+            | .architecture["64bit"].url = "\($b)/cli_windows_amd64.zip"
+            | .architecture["64bit"].hash = $a
+            | .architecture.arm64.url = "\($b)/cli_windows_arm64.zip"
+            | .architecture.arm64.hash = $r
+          ' bucket/vod.json > vod.json.new
+          mv vod.json.new bucket/vod.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "vod: Update to version $version"
+          git push
